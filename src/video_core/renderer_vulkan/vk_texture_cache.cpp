@@ -4442,6 +4442,7 @@ bool Image::InHostMemory(const vk::Image& image) const noexcept {
 
 Image Image::MoveToDeviceMemory() {
     Image moved{*runtime, info, gpu_addr, cpu_addr};
+    moved.allocation_tick = allocation_tick;
     if (!moved.original_image.IsDeviceLocal() || moved.host_level_offset != host_level_offset) {
         return moved;
     }
@@ -4468,7 +4469,6 @@ Image Image::MoveToDeviceMemory() {
     has_scaled = rescaled;
     // This image keeps its place in the cache: only the host images change hands.
     std::swap(static_cast<ImageBase&>(*this), static_cast<ImageBase&>(moved));
-    std::swap(allocation_tick, moved.allocation_tick);
     std::swap(*this, moved);
     return moved;
 }

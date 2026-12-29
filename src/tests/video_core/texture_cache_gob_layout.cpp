@@ -454,6 +454,9 @@ struct TestImage : VideoCommon::ImageBase {
         return info.format == VideoCore::Surface::PixelFormat::D24_UNORM_S8_UINT ||
                info.format == VideoCore::Surface::PixelFormat::S8_UINT_D24_UNORM;
     }
+    bool IsRescaled() const {
+        return True(flags & VideoCommon::ImageFlagBits::Rescaled);
+    }
     bool InHostMemory() const {
         return in_host_memory;
     }
@@ -6409,7 +6412,7 @@ TEST_CASE("An image sent to host memory moves to device memory once it has room"
     const auto& image = Access::Image(cache, id);
     static_cast<void>(Access::View(cache, id));
     const auto use_in_frame = [&] {
-        Access::PrepareRead(cache, id);
+        Access::PrepareWrite(cache, id);
         cache.TickFrame();
     };
     use_in_frame();
@@ -6420,4 +6423,5 @@ TEST_CASE("An image sent to host memory moves to device memory once it has room"
     use_in_frame();
     CHECK_FALSE(image.InHostMemory());
     CHECK(image.image_view_ids.empty()); // They were the old host image's
+    CHECK(cache.TryFindFramebufferImageView({}, 0x10000).first != nullptr); // Still presented
 }

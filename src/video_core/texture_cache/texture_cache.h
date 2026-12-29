@@ -4643,7 +4643,9 @@ std::pair<typename P::ImageView*, bool> TextureCache<P>::TryFindFramebufferImage
         if (image.cpu_addr != cpu_addr) {
             continue;
         }
-        if (image.image_view_ids.empty() && image.alternate_image_view_ids.empty()) {
+        // MoveHostPlacedImages may have erased the views of a picture not presented yet.
+        if (image.image_view_ids.empty() && image.alternate_image_view_ids.empty() &&
+            False(image.flags & ImageFlagBits::GpuModified)) {
             continue;
         }
         if (!VideoCore::Surface::IsViewCompatible(image.info.format, view_format, false, true)) {
