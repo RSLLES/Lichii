@@ -492,7 +492,8 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
                 const VideoCore::DownloadLanding landing{
                     landing_begin, landing_end, VideoCore::DownloadLanding::Source::TextureCache};
                 try {
-                    kept = IsWrittenByCpu(landing_begin, landing_end);
+                    ForEachWrittenRange(
+                        image, [&](DAddr begin, DAddr end) { kept |= IsWrittenByCpu(begin, end); });
                     if (!kept) {
                         // Newer data that landed over it stays; write-backs this pass queued land
                         // after it.
