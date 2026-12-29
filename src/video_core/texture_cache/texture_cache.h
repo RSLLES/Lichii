@@ -474,11 +474,17 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
         // (DownloadLanding::Await), and one collected before is still pending. An image under a
         // pending one isn't written back and stays cached, as if the collector hadn't picked it:
         // its bytes would land over the guest's newer ones.
-        const auto IsWrittenByCpu = [this](DAddr begin, DAddr end) {
+        const auto IsWrittenByCpu = [this](const ImageBase& image) {
             bool written = false;
             if (pending_cpu_writes) {
+                boost::container::small_vector<std::pair<DAddr, DAddr>, 4> ranges;
+                ForEachWrittenRange(
+                    image, [&](DAddr begin, DAddr end) { ranges.emplace_back(begin, end); });
                 pending_cpu_writes([&](DAddr addr, size_t size) {
-                    written |= addr < end && begin < addr + size;
+                    const auto overlaps = [&](const auto& range) {
+                        return addr < range.second && range.first < addr + size;
+                    };
+                    written = written || std::ranges::any_of(ranges, overlaps);
                 });
             }
             return written;
@@ -492,8 +498,7 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
                 const VideoCore::DownloadLanding landing{
                     landing_begin, landing_end, VideoCore::DownloadLanding::Source::TextureCache};
                 try {
-                    ForEachWrittenRange(
-                        image, [&](DAddr begin, DAddr end) { kept |= IsWrittenByCpu(begin, end); });
+                    kept = IsWrittenByCpu(image);
                     if (!kept) {
                         // Newer data that landed over it stays; write-backs this pass queued land
                         // after it.
