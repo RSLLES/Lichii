@@ -682,6 +682,12 @@ struct TextureCacheTestAccess {
         cache.frame_tick += 1000;
         cache.RunGarbageCollector(true, false);
     }
+    /// The same, as if images had spilled to host memory.
+    template <class C>
+    static void CollectSpilled(C& cache) {
+        cache.frame_tick += 1000;
+        cache.RunGarbageCollector(false, true);
+    }
     template <class C>
     static void AdvanceFrames(C& cache, u64 frames) {
         cache.frame_tick += frames;
@@ -2696,9 +2702,12 @@ TEST_CASE("The collector keeps guest writes to a non-contiguous image's later pi
     std::memset(guest, 0xb7, PieceSize);
     cache.WriteMemory(later_piece, PieceSize);
 
-    Access::CollectOutOfMemory(cache);
+    Access::CollectSpilled(cache);
     CHECK(f.runtime.finishes == 0);
     CHECK(std::all_of(guest, guest + PieceSize, [](u8 byte) { return byte == 0xb7; }));
+
+    Access::CollectOutOfMemory(cache);
+    CHECK(Access::ImagesIn(cache, 0x10000, PieceSize) == 0);
 }
 
 TEST_CASE("Without memory for staging, the collector keeps what it can't write back",

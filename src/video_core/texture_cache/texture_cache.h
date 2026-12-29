@@ -367,9 +367,9 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
     bool async_downloads = download_overlaps && AsyncOverlapDownloadsEnabled();
     KeepRanges keep;
     WritebackRanges::TickedRanges keep_ticks;
-    const auto CanEvict = [this, &high_priority_mode, &aggressive_mode, &evict_old_costly,
-                           &evict_bad_overlaps](ImageId image_id,
-                                                bool* out_must_download = nullptr) {
+    const auto CanEvict = [this, out_of_memory, &high_priority_mode, &aggressive_mode,
+                           &evict_old_costly, &evict_bad_overlaps](
+                              ImageId image_id, bool* out_must_download = nullptr) {
         const auto& image = slot_images[image_id];
         if (True(image.flags & ImageFlagBits::IsDecoding) ||
             (evict_bad_overlaps && False(image.flags & ImageFlagBits::BadOverlap))) {
@@ -381,8 +381,8 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
             return false;
         }
         // Guest writes to a non-contiguous image's later pieces aren't tracked unless it is sparse,
-        // so a write-back could overwrite them.
-        if (must_download && True(image.flags & ImageFlagBits::NonContiguous) &&
+        // so a write-back could overwrite them: only risk it when out of memory.
+        if (!out_of_memory && must_download && True(image.flags & ImageFlagBits::NonContiguous) &&
             False(image.flags & ImageFlagBits::Sparse)) {
             return false;
         }
