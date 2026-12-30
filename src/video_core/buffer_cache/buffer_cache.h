@@ -284,6 +284,7 @@ void BufferCache<P>::TickFrameLight() {
     }
     channel_state->uniform_buffer_skip_cache_size = new_skip_cache_size;
     ++frame_tick;
+    delayed_destruction_ring.Tick();
     WriteCompletedReadDownloads();
     if (!async_buffers_death_ring.empty()) {
         for (auto& buffer : async_buffers_death_ring) {
