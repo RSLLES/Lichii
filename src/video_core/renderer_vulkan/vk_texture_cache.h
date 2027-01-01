@@ -852,6 +852,10 @@ public:
         return original_image.GetMemoryBlock();
     }
 
+    [[nodiscard]] u64 ScaledAllocationBytes() const noexcept {
+        return scaled_image.GetMemoryBlock().size;
+    }
+
     /// Whether the host image in use is in host memory, where a full device heap sends new ones.
     [[nodiscard]] bool InHostMemory() const noexcept {
         return InHostMemory(this->*current_image);
@@ -860,7 +864,6 @@ public:
     /// Remakes the host images in device memory. Returns the old ones, or the new ones if they went
     /// to host memory too: the GPU may still use them.
     [[nodiscard]] Image MoveToDeviceMemory();
-
     /// Returns true when the image is already initialized
     [[nodiscard]] bool IsInitialized() const noexcept {
         return initialized;

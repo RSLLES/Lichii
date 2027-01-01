@@ -53,6 +53,7 @@
 #include "lichii/tools_dialog_layout.h"
 #include "lichii/game/game_list.h"
 #include "lichii/game/search_field.h"
+#include "lichii/graphics_start_message.h"
 #include "lichii/mod_store/mod_store_dialog.h"
 #include "lichii/nup_dialogs.h"
 #include "lichii/pc_trial.h"
@@ -303,6 +304,7 @@ static void KeepOnScreen(QWidget* window) {
 #include "video_core/gpu.h"
 #include "video_core/renderer_base.h"
 #include "video_core/shader_notify.h"
+#include "video_core/video_core.h"
 #ifdef EGLANTINE_STREAMLINE
 #include "video_core/vulkan_common/streamline.h"
 #include "video_core/vulkan_common/streamline_frame_gen.h"
@@ -977,6 +979,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
 }
 
 MainWindow::~MainWindow() {
+    QtCommon::Content::SetScanPause({});
     // closeEvent stops the game first, but the event loop can also end without it, such as by an
     // exception. The game's threads use the render window and the input engines until they stop.
     if (QtCommon::emu_thread != nullptr) {
@@ -1448,6 +1451,7 @@ void MainWindow::InitializeWidgets() {
 
     game_list = new GameList(QtCommon::vfs, QtCommon::provider.get(), *play_time_manager,
                              *QtCommon::system, this);
+    QtCommon::Content::SetScanPause([this] { return game_list->PauseScanAndWait(); });
     game_list_placeholder = new GameListPlaceholder(this);
     ui->menu_View->removeAction(ui->action_Show_Filter_Bar);
     ui->action_Show_Filter_Bar->setCheckable(false);
@@ -1472,6 +1476,7 @@ void MainWindow::InitializeWidgets() {
                                         .help = ui->menu_Help,
                                         .big_picture = big_picture_action},
                                        content);
+    launcher->SetGameWindow(render_window);
     ui->horizontalLayout->addWidget(launcher);
     if (const auto* const news = bug_reporter->News()) {
         launcher->SetSettingsDot(news->HasUnseen());
@@ -2088,6 +2093,11 @@ void MainWindow::InitializeWidgets() {
                   {ui->action_Show_Performance_Overlay, "Toggle Performance Overlay"}});
     connect(ingame_bar, &Spotlight::InGameBar::ExpandRequested, ui->action_Show_Status_Bar,
             &QAction::trigger);
+    connect(ingame_bar, &Spotlight::InGameBar::ConsoleModeToggleRequested, this,
+            &MainWindow::OnToggleDockedMode);
+    connect(ingame_bar, &Spotlight::InGameBar::SpeedLimitToggleRequested, speed_limit_action,
+            &QAction::trigger);
+    ingame_bar->SetConsoleModeEnabled(!PcTrial::SettingsLocked());
     auto* shaders = ingame_bar->Shaders();
     connect(shaders, &Spotlight::ShaderChip::AboutToOpen, this, [shaders] {
         const u64 program = QtCommon::system->GetApplicationProcessProgramID();
@@ -2923,6 +2933,7 @@ void MainWindow::UpdateMenuState() {
     speed_limit_action->setEnabled(can_change_speed);
     turbo_action->setEnabled(can_change_speed);
     slow_action->setEnabled(can_change_speed);
+    UpdateSpeedStatus();
     ingame_menu_action->setEnabled(emulation_running);
 
     ui->action_Firmware_From_Folder->setEnabled(!emulation_running);
@@ -2934,7 +2945,8 @@ void MainWindow::UpdateMenuState() {
         action->setEnabled(is_firmware_available && !emulation_running);
     }
 
-    ui->action_Capture_Screenshot->setEnabled(emulation_running && !is_paused);
+    ui->action_Capture_Screenshot->setEnabled(emulation_running && !is_paused &&
+                                              !QtCommon::system->IsShuttingDown());
 
     if (emulation_running && is_paused) {
         ui->action_Pause->setText(tr("&Continue"));
@@ -3273,12 +3285,9 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
             break;
         case Core::SystemResultStatus::ErrorVideoCore:
             reason = "video_core";
-            QMessageBox::critical(
-                this, tr("An error occurred initializing the video core."),
-                tr("This is usually caused by outdated GPU drivers. "
-                   "Please see the log for more details. See: "
-                   "<a href='https://git.eden-emu.dev/eden-emu/eden/src/branch/master/docs/user/HowToAccessLogs.md'>"
-                   "How to access log files</a>."));
+            QMessageBox::critical(this, tr("Lichii could not start graphics"),
+                                  GraphicsStartMessage(VideoCore::g_start_failure,
+                                                       vk_device_records.size()));
             break;
         default:
             if (result > Core::SystemResultStatus::ErrorLoader) {
@@ -3986,6 +3995,7 @@ bool MainWindow::OnShutdownBegin() {
     if (!emulation_running) {
         return false;
     }
+    ui->action_Capture_Screenshot->setEnabled(false);
 
     // Closing Lichii itself (e.g. Alt+F4) leaves from fullscreen; only Stop returns to the list.
     if ((ui->action_Fullscreen->isChecked() || ingame_fullscreen) && !close_pending) {
@@ -5206,7 +5216,7 @@ void MainWindow::InstallFilesToNAND(u64 program_id) {
     install_progress->show();
 
     for (const QString& file : files) {
-        // An install removes the installed version of its title before it copies anything.
+        // An install keeps the installed copy until the replacement is complete.
         if (install_progress->wasCanceled()) {
             break;
         }
@@ -5564,6 +5574,7 @@ void MainWindow::OnSaveConfig() {
 void MainWindow::ErrorDisplayDisplayError(QString error_code, QString error_text) {
     error_applet = new OverlayDialog(render_window, *QtCommon::system, error_code, error_text,
                                      QString{}, tr("OK"), Qt::AlignLeft | Qt::AlignVCenter);
+    error_applet->addAction(ui->action_Report_Bug);
     SCOPE_EXIT {
         error_applet->deleteLater();
         error_applet = nullptr;
@@ -6242,7 +6253,6 @@ void MainWindow::OpenGlobalConfiguration(bool profiles, bool get_started, bool b
     const auto old_update_channel = UISettings::values.update_channel.GetValue();
 #endif
 
-    Settings::SetConfiguringGlobal(true);
     UISettings::values.fullscreen =
         next_start_fullscreen.value_or(ui->action_Fullscreen->isChecked());
     // The tone the stylesheet and palette were last resolved with; the dialog previews others.
@@ -6798,7 +6808,6 @@ void MainWindow::OpenPerGameConfiguration(u64 title_id, const std::string& file_
     if (PcTrial::SettingsLocked()) {
         return;
     }
-    Settings::SetConfiguringGlobal(false);
     ConfigurePerGame dialog(this, title_id, file_name, vk_device_records, *QtCommon::system);
     dialog.LoadFromFile(Core::GetGameFileFromPath(QtCommon::vfs, file_name));
     connect(&dialog, &ConfigurePerGame::GlobalSettingsRequested, this, [this](bool profiles) {
@@ -8161,8 +8170,10 @@ void MainWindow::OnCreateHomeMenuApplicationMenuShortcut() {
 }
 
 void MainWindow::OnCaptureScreenshot() {
-    if (QtCommon::emu_thread == nullptr || !QtCommon::emu_thread->IsRunning())
+    if (!QtCommon::emu_thread || !QtCommon::emu_thread->IsRunning() ||
+        QtCommon::system->IsShuttingDown()) {
         return;
+    }
 
     const u64 title_id = QtCommon::system->GetApplicationProcessProgramID();
     const auto screenshot_path =
@@ -8717,8 +8728,10 @@ void MainWindow::UpdateStatusBar() {
     if (!fpsSuffix.isEmpty())
         fpsText = fpsText % QStringLiteral(" (%1)").arg(fpsSuffix);
 
-    QStringList status{fpsText, tr("Frame: %1 ms").arg(results.frametime * 1000.0, 0, 'f', 2),
+    const double frame_ms = results.frametime * 1000.0;
+    QStringList status{fpsText, Spotlight::InGameBar::FrameTimeDetail(frame_ms),
                        tr("Scale: %1×").arg(Settings::values.resolution_info.up_factor)};
+    status.removeAll(QString{});
     const bool limited = Settings::SpeedLimitEnabled();
     const auto speed_limit = Settings::SpeedLimit();
     if (!Settings::values.use_multi_core.GetValue()) {
@@ -8732,11 +8745,9 @@ void MainWindow::UpdateStatusBar() {
     }
     session_status_text = status.join(QStringLiteral(" · "));
     const bool at_target = limited && std::abs(results.emulation_speed * 100.0 - speed_limit) < 3.0;
-    ingame_bar->SetSpeedStatus(!limited           ? tr("Speed unlocked")
-                               : speed_limit != 100 ? tr("Speed %1%").arg(speed_limit)
-                                                    : QString{});
-    ingame_bar->SetStats(results.average_game_fps, frame_gen_fps, results.frametime * 1000.0,
-                         at_target, session_status_text);
+    UpdateSpeedStatus();
+    ingame_bar->SetStats(results.average_game_fps, frame_gen_fps, frame_ms, at_target,
+                         session_status_text);
     UpdateInGameGraphicsSummary();
 }
 
@@ -9224,6 +9235,16 @@ void MainWindow::SetFPSSuffix() {
         m_fpsSuffix = limited ? QString{} : tr("Unlocked");
         break;
     }
+    UpdateSpeedStatus();
+}
+
+void MainWindow::UpdateSpeedStatus() {
+    const bool limited = Settings::SpeedLimitEnabled();
+    const auto speed_limit = Settings::SpeedLimit();
+    ingame_bar->SetSpeedStatus(!limited             ? tr("Speed unlocked")
+                               : speed_limit != 100 ? tr("Speed %1%").arg(speed_limit)
+                                                    : QString{});
+    ingame_bar->SetSpeedLimit(limited, speed_limit_action->isEnabled());
 }
 
 bool MainWindow::ConfirmClose() {
