@@ -199,6 +199,9 @@ struct TestRuntime {
     }
     /// New images go to host memory.
     bool device_memory_full{};
+    /// Simulate a device-local allocation miss even while budget looks open.
+    bool refuse_device_move{};
+    u32 device_move_attempts{};
     u64 GetDeviceMemoryBudget() const {
         return device_memory_full ? 0 : u64{1} << 30;
     }
@@ -461,7 +464,12 @@ struct TestImage : VideoCommon::ImageBase {
         return in_host_memory;
     }
     TestImage MoveToDeviceMemory() {
+        ++runtime->device_move_attempts;
         TestImage moved{*runtime, info, gpu_addr, cpu_addr};
+        if (runtime->refuse_device_move) {
+            moved.in_host_memory = true;
+            return moved;
+        }
         std::swap(in_host_memory, moved.in_host_memory);
         return moved;
     }
@@ -6456,6 +6464,43 @@ TEST_CASE("An image sent to host memory moves to device memory once it has room"
     CHECK_FALSE(image.InHostMemory());
     CHECK(image.image_view_ids.empty()); // They were the old host image's
     CHECK(cache.TryFindFramebufferImageView({}, 0x10000).first != nullptr); // Still presented
+}
+
+TEST_CASE("A failed host-to-device move backs off and retries once memory opens",
+          "[video_core][texture_cache][host_placement]") {
+    Fixture f;
+    auto& cache = *f.cache;
+    f.runtime.allow_cpu_uploads = true;
+    f.runtime.device_memory_full = true;
+    const auto id = Access::Join(cache, MakeInfo(), 0x100000, 0x10000);
+    const auto& image = Access::Image(cache, id);
+    const auto use_in_frame = [&] {
+        Access::PrepareWrite(cache, id);
+        cache.TickFrame();
+    };
+    use_in_frame();
+    use_in_frame();
+    CHECK(image.InHostMemory());
+
+    // Budget reports room, but device-local allocation still misses: keep tracked and back off.
+    f.runtime.device_memory_full = false;
+    f.runtime.refuse_device_move = true;
+    use_in_frame();
+    CHECK(image.InHostMemory());
+    CHECK(f.runtime.device_move_attempts == 1);
+    for (int i = 0; i < 10; ++i) {
+        use_in_frame();
+    }
+    CHECK(image.InHostMemory());
+    CHECK(f.runtime.device_move_attempts == 1);
+
+    // Once backoff elapses and device memory accepts the allocation, the image moves.
+    f.runtime.refuse_device_move = false;
+    for (int i = 0; i < 55; ++i) {
+        use_in_frame();
+    }
+    CHECK_FALSE(image.InHostMemory());
+    CHECK(f.runtime.device_move_attempts == 2);
 }
 
 TEST_CASE("Render-target history query reflects prior-frame draws and clears on CPU write or delete",

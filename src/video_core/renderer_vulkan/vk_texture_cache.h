@@ -774,7 +774,7 @@ struct ImagePoolKey {
 class Image : public VideoCommon::ImageBase {
 public:
     explicit Image(TextureCacheRuntime&, const VideoCommon::ImageInfo& info, GPUVAddr gpu_addr,
-                   VAddr cpu_addr);
+                   VAddr cpu_addr, bool device_only = false);
     explicit Image(const VideoCommon::NullImageParams&);
 
     ~Image();
@@ -919,7 +919,7 @@ public:
 
     bool IsRescaled() const noexcept;
 
-    bool ScaleUp(bool ignore = false);
+    bool ScaleUp(bool ignore = false, bool device_only = false);
 
     bool ScaleDown(bool ignore = false);
 

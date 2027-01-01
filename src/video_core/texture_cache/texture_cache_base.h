@@ -1218,6 +1218,8 @@ private:
     std::vector<ImageId> refused_layer_images;
     /// Images placed in host memory (NoteHostPlacement).
     std::vector<ImageId> host_placed_images;
+    /// Frame tick before which MoveHostPlacedImages backs off after a device-local allocation miss.
+    u64 host_move_retry_tick{};
     /// The GPU memory of an address space the cache has seen, or null.
     [[nodiscard]] std::shared_ptr<Tegra::MemoryManager> AddressSpaceMemory(size_t as_id);
     void FinishAsyncOverlapDownloads(bool wait_all);

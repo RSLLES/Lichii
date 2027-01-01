@@ -2101,8 +2101,9 @@ void TextureCache<P>::TickFrame() {
                         return value != nullptr ? (std::strtoull(value, nullptr, 10) << 20) + 1
                                                 : u64{0};
                     }();
-                    const u64 burst_reserve = burst_override != 0 ? burst_override - 1
+                    const u64 burst_reserve = burst_override != 0         ? burst_override - 1
                                               : retention_budget >= 8_GiB ? u64{1_GiB}
+                                              : retention_budget >= 5_GiB ? u64{512_MiB}
                                                                           : u64{0};
                     const u64 room_margin = (std::min)(
                         (std::max)(fit_margin, burst_reserve) + slack_margin, retention_budget / 2);
@@ -8614,7 +8615,8 @@ void TextureCache<P>::NoteHostPlacement(ImageId image_id) {
         const bool movable =
             image.host_level_offset == 0 &&
             (image.info.type != ImageType::e3D || image.info.resources.levels == 1);
-        if (movable && image.InHostMemory()) {
+        if (movable && image.InHostMemory() &&
+            std::ranges::find(host_placed_images, image_id) == host_placed_images.end()) {
             host_placed_images.push_back(image_id);
         }
     }
@@ -8623,15 +8625,17 @@ void TextureCache<P>::NoteHostPlacement(ImageId image_id) {
 template <class P>
 void TextureCache<P>::MoveHostPlacedImages() {
     if constexpr (requires(Image& image) { image.MoveToDeviceMemory(); }) {
-        if (host_placed_images.empty()) {
+        if (host_placed_images.empty() || frame_tick < host_move_retry_tick) {
             return;
         }
         constexpr u64 MaxFrameBytes = 64_MiB; // Each copy reads host memory over PCIe
+        constexpr u64 HostMoveBackoffFrames = 60;
         const u64 budget = runtime.GetDeviceMemoryBudget();
         const u64 reserve = budget / 32; // For the images the next frames make
         const u64 taken = runtime.GetDeviceMemoryUsage() + runtime.GetDeviceMemorySlack() + reserve;
         u64 room = budget - (std::min)(budget, taken);
         u64 moved_bytes = 0;
+        u32 moved_count = 0;
         std::erase_if(host_placed_images, [&](ImageId image_id) {
             Image& image = slot_images[image_id];
             // One made this frame may be for this frame only.
@@ -8641,16 +8645,32 @@ void TextureCache<P>::MoveHostPlacedImages() {
                 return false;
             }
             const bool rescaled = True(image.flags & ImageFlagBits::Rescaled);
-            const u64 bytes =
-                ImageAllocationBytes(image) + (rescaled ? GetScaledImageSizeBytes(image) : 0);
+            u64 scaled_bytes = 0;
+            if (rescaled) {
+                if constexpr (requires { image.ScaledAllocationBytes(); }) {
+                    scaled_bytes = image.ScaledAllocationBytes();
+                }
+                if (scaled_bytes == 0) {
+                    scaled_bytes = GetScaledImageSizeBytes(image);
+                }
+            }
+            const u64 bytes = ImageAllocationBytes(image) + scaled_bytes;
             if (bytes > room || (moved_bytes != 0 && moved_bytes + bytes > MaxFrameBytes)) {
                 return false;
             }
+            const bool had_scaled = image.HasScaled();
             Image unused = image.MoveToDeviceMemory();
             gpu_sentenced_images.push_back({runtime.CurrentTick(), 0, std::move(unused)});
             if (image.InHostMemory()) {
+                // Device memory did not fit it yet (fragmentation or budget lag): keep it tracked
+                // and back off instead of permanently stranding an active render target in host RAM.
                 room = 0;
-                return true; // It can't be made in device memory: it stays where it is
+                host_move_retry_tick = frame_tick + HostMoveBackoffFrames;
+                return false;
+            }
+            if (had_scaled && !image.HasScaled()) {
+                const u64 drop_scaled = GetScaledImageSizeBytes(image);
+                total_used_memory -= (std::min)(total_used_memory, drop_scaled);
             }
             EraseImageViews(image, false);
             VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Invalidation);
@@ -8659,8 +8679,15 @@ void TextureCache<P>::MoveHostPlacedImages() {
             has_deleted_images = true;
             room -= bytes;
             moved_bytes += bytes;
+            ++moved_count;
             return true;
         });
+        if (moved_count != 0) {
+            LOG_INFO(HW_GPU,
+                     "Moved {} MiB ({} image{}) from host memory back to device memory ({} left)",
+                     moved_bytes >> 20, moved_count, moved_count == 1 ? "" : "s",
+                     host_placed_images.size());
+        }
     }
 }
 
